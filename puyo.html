@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1">
+<title>🫧 かわいいぷよぷよ</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+html, body { width:100%; height:100%; overflow:hidden; background:#ddeeff; touch-action:none; user-select:none; }
+canvas { display:block; }
+#overlay {
+  position:fixed; inset:0; display:flex; flex-direction:column;
+  align-items:center; justify-content:center; gap:14px;
+  background:rgba(220,238,255,0.93); backdrop-filter:blur(6px); z-index:20;
+}
+#overlay h1 { font-size:clamp(1.8em,7vw,3em); color:#1971c2; letter-spacing:2px; text-shadow:0 2px 10px rgba(25,113,194,0.2); }
+#overlay .sub { color:#1c7ed6; font-size:clamp(0.85em,3.5vw,1em); text-align:center; line-height:1.9; }
+.ocard {
+  background:rgba(255,255,255,0.65); border:1.5px solid rgba(116,192,252,0.5);
+  border-radius:16px; padding:10px 28px; text-align:center; min-width:160px;
+}
+.ocard .lbl { font-size:0.78em; color:#1971c2; margin-bottom:2px; }
+.ocard .val { font-size:1.6em; font-weight:700; color:#1864ab; }
+#start-btn {
+  padding:14px 44px; font-size:clamp(1em,4vw,1.2em); border:none; border-radius:50px;
+  background:linear-gradient(135deg,#74c0fc,#339af0);
+  color:#fff; cursor:pointer; font-weight:700; letter-spacing:1px;
+  box-shadow:0 4px 18px rgba(51,154,240,0.4), 0 1px 0 rgba(255,255,255,0.3) inset;
+  transition:transform 0.1s;
+}
+#start-btn:active { transform:scale(0.95); }
+body { font-family:'Segoe UI','Hiragino Sans',Arial,sans-serif; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="overlay">
+  <h1>🫧 ぷよぷよ</h1>
+  <p class="sub">← → スワイプ で移動<br>タップ で回転<br>↓ スワイプ で高速落下</p>
+  <div id="hi-card" class="ocard" style="display:none">
+    <div class="lbl">ハイスコア 🏆</div>
+    <div class="val" id="hi-val">0</div>
+  </div>
+  <div id="res-card" class="ocard" style="display:none">
+    <div class="lbl">スコア</div>
+    <div class="val" id="res-val">0</div>
+  </div>
+  <button id="start-btn">はじめる ✨</button>
+</div>
+<script>
+'use strict';
+
+// ── Canvas ────────────────────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+window.addEventListener('resize', () => { resize(); });
+
+function resize() { canvas.width = innerWidth; canvas.height = innerHeight; calcLayout(); }
+
+// ── Layout ────────────────────────────────────────────────────────────────────
+const COLS = 6, ROWS = 12;
+let CS, BX, BY, BW, BH, SX, SW; // cell size, board origin, side panel
+
+function calcLayout() {
+  const hintH = 28;
+  const margin = 8;
+  const cellByH = (innerHeight - margin * 2 - hintH) / ROWS;
+  const cellByW = (innerWidth - margin * 2) / (COLS + 3.4);
+  CS = Math.max(20, Math.min(Math.floor(Math.min(cellByH, cellByW)), 50));
+  BW = COLS * CS; BH = ROWS * CS;
+  // SW = remaining space, capped so the board isn't squeezed to the edge
+  const remaining = innerWidth - margin * 2 - BW - 6;
+  SW = Math.max(Math.ceil(CS * 2.6), Math.min(remaining, Math.ceil(CS * 3.4)));
+  const totalW = BW + SW + 6;
+  BX = Math.max(margin, Math.floor((innerWidth - totalW) / 2));
+  BY = Math.max(margin, Math.floor((innerHeight - BH - hintH) / 2));
+  SX = BX + BW + 6;
+}
+
+// ── Colors ────────────────────────────────────────────────────────────────────
+const CNAMES = ['red','green','blue','yellow'];
+const PAL = {
+  red:    { f:'#ff6b6b', d:'#c92a2a', s:'#ffa8a8', shadow:'rgba(200,42,42,0.3)' },
+  green:  { f:'#51cf66', d:'#2f9e44', s:'#b2f2bb', shadow:'rgba(47,158,68,0.3)' },
+  blue:   { f:'#74c0fc', d:'#1971c2', s:'#a5d8ff', shadow:'rgba(25,113,194,0.3)' },
+  yellow: { f:'#ffd43b', d:'#e67700', s:'#ffec99', shadow:'rgba(230,119,0,0.3)' },
+};
+const OFFSETS = [{dx:0,dy:-1},{dx:1,dy:0},{dx:0,dy:1},{dx:-1,dy:0}]; // orient 0-3
+
+// ── Game state ────────────────────────────────────────────────────────────────
+let grid, pair, nextPair;
+let score, hiScore, poppedTotal, level;
+let chainCount, chainMsg;
+let state, stateTimer;
+let dropTimer, dropInterval;
+let toPop; // [{r,c}] cells marked for popping
+let particles;
+let lastTime, animId;
+
+const SPAWN_COL = 2, SPAWN_ROW = 1;
+const POP_DURATION   = 620;
+const SPAWN_DELAY    = 220;
+const CHAIN_BONUSES  = [1, 3, 6, 10, 15, 21, 28];
+
+function speedMs(lv) { return Math.max(120, 950 - (lv - 1) * 80); }
+
+function randomColor() { return CNAMES[Math.floor(Math.random() * CNAMES.length)]; }
+
+function mkPair() { return { px: SPAWN_COL, py: SPAWN_ROW, orient: 0, c1: randomColor(), c2: randomColor() }; }
+
+function pairCells(p) {
+  const o = OFFSETS[p.orient];
+  return [
+    { x: p.px, y: p.py, color: p.c1 },
+    { x: p.px + o.dx, y: p.py + o.dy, color: p.c2 },
+  ];
+}
+
+function initGame() {
+  grid        = Array.from({length: ROWS}, () => Array(COLS).fill(null));
+  pair        = mkPair();
+  nextPair    = mkPair();
+  score       = 0;
+  hiScore     = parseInt(localStorage.getItem('pyhs') || '0');
+  poppedTotal = 0;
+  level       = 1;
+  chainCount  = 0;
+  chainMsg    = { text: '', timer: 0 };
+  state       = 'falling';
+  stateTimer  = 0;
+  dropTimer   = 0;
+  dropInterval = speedMs(1);
+  toPop       = [];
+  particles   = [];
+}
+
+// ── Grid helpers ──────────────────────────────────────────────────────────────
+function cellFree(x, y) {
+  if (x < 0 || x >= COLS || y >= ROWS) return false;
+  if (y < 0) return true; // above board is free
+  return grid[y][x] === null;
+}
+
+function pairCanMove(p, dx, dy) {
+  const cells = pairCells(p);
+  const set   = new Set(cells.map(c => `${c.x},${c.y}`));
+  return cells.every(({ x, y }) => {
+    const nx = x + dx, ny = y + dy;
+    if (nx < 0 || nx >= COLS || ny >= ROWS) return false;
+    return set.has(`${nx},${ny}`) || (ny < 0 ? true : grid[ny][nx] === null);
+  });
+}
+
+// ── Movement ──────────────────────────────────────────────────────────────────
+function movePair(dx) {
+  if (state !== 'falling') return;
+  if (pairCanMove(pair, dx, 0)) { pair.px += dx; playSound('move'); }
+}
+
+function rotatePair() {
+  if (state !== 'falling') return;
+  const newOrient = (pair.orient + 1) % 4;
+  const o  = OFFSETS[newOrient];
+  const nx = pair.px + o.dx, ny = pair.py + o.dy;
+
+  // Basic: partner position valid?
+  if (cellFree(nx, ny)) {
+    pair.orient = newOrient; playSound('rotate'); return;
+  }
+
+  // Wall kicks: shift pivot X
+  for (const kick of [-1, 1]) {
+    const kx = pair.px + kick, ky = pair.py;
+    const pkx = kx + o.dx, pky = ky + o.dy;
+    if (cellFree(pkx, pky) && (kx >= 0 && kx < COLS)) {
+      pair.px = kx; pair.orient = newOrient; playSound('rotate'); return;
+    }
+  }
+
+  // Floor kick: if partner would be below floor, flip 180° (quick turn)
+  if (ny >= ROWS) {
+    const flipOrient = (pair.orient + 2) % 4;
+    const fo = OFFSETS[flipOrient];
+    if (cellFree(pair.px + fo.dx, pair.py + fo.dy)) {
+      pair.orient = flipOrient; playSound('rotate');
+    }
+  }
+}
+
+function fastDrop() {
+  if (state !== 'falling') return;
+  if (pairCanMove(pair, 0, 1)) {
+    pair.py++; dropTimer = 0; score += 1;
+  }
+}
+
+// ── Lock ──────────────────────────────────────────────────────────────────────
+function lockPair() {
+  const cells = pairCells(pair);
+  for (const { x, y, color } of cells) {
+    if (y >= 0 && y < ROWS) grid[y][x] = color;
+  }
+  playSound('land');
+
+  // Game over check: top row occupied
+  if (grid[0].some(c => c !== null)) { endGame(); return; }
+
+  applyGravity();
+  state = 'checking'; stateTimer = 0; chainCount = 0;
+}
+
+// ── Gravity ───────────────────────────────────────────────────────────────────
+function applyGravity() {
+  for (let c = 0; c < COLS; c++) {
+    const col = [];
+    for (let r = ROWS - 1; r >= 0; r--) if (grid[r][c]) col.push(grid[r][c]);
+    for (let r = ROWS - 1; r >= 0; r--) grid[r][c] = col.length ? col.shift() : null;
+  }
+}
+
+// ── Flood fill ────────────────────────────────────────────────────────────────
+function findGroups() {
+  const vis = Array.from({length: ROWS}, () => Array(COLS).fill(false));
+  const groups = [];
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (grid[r][c] && !vis[r][c]) {
+        const grp = [], color = grid[r][c];
+        flood(r, c, color, vis, grp);
+        if (grp.length >= 4) groups.push(grp);
+      }
+    }
+  }
+  return groups;
+}
+
+function flood(r, c, color, vis, grp) {
+  if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return;
+  if (vis[r][c] || grid[r][c] !== color) return;
+  vis[r][c] = true; grp.push({ r, c });
+  flood(r-1,c,color,vis,grp); flood(r+1,c,color,vis,grp);
+  flood(r,c-1,color,vis,grp); flood(r,c+1,color,vis,grp);
+}
+
+// ── Checking / chain ─────────────────────────────────────────────────────────
+function checkGroups() {
+  const groups = findGroups();
+  if (groups.length === 0) {
+    // No more chains → spawn next
+    state = 'spawning'; stateTimer = 0;
+    return;
+  }
+
+  chainCount++;
+  toPop = groups.flat();
+
+  // Score
+  const n   = toPop.length;
+  const bonus = CHAIN_BONUSES[Math.min(chainCount - 1, CHAIN_BONUSES.length - 1)];
+  const pts   = n * 40 * bonus;
+  score += pts;
+  poppedTotal += n;
+  if (score > hiScore) { hiScore = score; localStorage.setItem('pyhs', hiScore); }
+
+  // Level
+  level = Math.floor(poppedTotal / 30) + 1;
+  dropInterval = speedMs(level);
+
+  // Chain message
+  if (chainCount >= 2) {
+    chainMsg = { text: `${chainCount} 連鎖！`, timer: 1500 };
+    playSound(chainCount >= 3 ? 'bigchain' : 'chain');
+  } else {
+    playSound('pop');
+  }
+
+  spawnParticles(toPop);
+  state = 'popping'; stateTimer = 0;
+}
+
+// ── Pop & Spawn ───────────────────────────────────────────────────────────────
+function clearPopped() {
+  for (const { r, c } of toPop) grid[r][c] = null;
+  toPop = [];
+  applyGravity();
+  state = 'checking'; stateTimer = 0;
+}
+
+function spawnNew() {
+  pair     = nextPair;
+  nextPair = mkPair();
+
+  // Check if spawn position occupied
+  const cells = pairCells(pair);
+  if (cells.some(({ x, y }) => y >= 0 && y < ROWS && grid[y][x] !== null)) {
+    endGame(); return;
+  }
+  state = 'falling'; stateTimer = 0; dropTimer = 0;
+  playSound('spawn');
+}
+
+function endGame() {
+  state = 'gameover';
+  if (score > hiScore) { hiScore = score; localStorage.setItem('pyhs', hiScore); }
+  playSound('gameover');
+  setTimeout(() => showOverlay('over'), 700);
+}
+
+// ── Particles ─────────────────────────────────────────────────────────────────
+const GLYPHS = ['★','♥','✿','◈','♪','✦'];
+
+function spawnParticles(cells) {
+  for (const { r, c } of cells) {
+    for (let i = 0; i < 4; i++) {
+      particles.push({
+        x: BX + (c + 0.5) * CS,
+        y: BY + (r + 0.5) * CS,
+        vx: (Math.random() - 0.5) * 4.5,
+        vy: -Math.random() * 5 - 1,
+        life: 1.0, decay: 0.022 + Math.random()*0.018,
+        ch: GLYPHS[Math.floor(Math.random()*GLYPHS.length)],
+        color: ['#fff','#ffec99','#ffa8a8','#b2f2bb','#a5d8ff'][Math.floor(Math.random()*5)],
+        sz: 10 + Math.random()*12,
+      });
+    }
+  }
+}
+
+// ── Audio ─────────────────────────────────────────────────────────────────────
+let audioCtx = null;
+function getAC() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+function tone(freq, type, dur, vol, delay=0) {
+  try {
+    const ac = getAC(), osc = ac.createOscillator(), g = ac.createGain();
+    osc.connect(g); g.connect(ac.destination);
+    osc.type = type; osc.frequency.value = freq;
+    g.gain.setValueAtTime(vol, ac.currentTime+delay);
+    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime+delay+dur);
+    osc.start(ac.currentTime+delay); osc.stop(ac.currentTime+delay+dur+0.05);
+  } catch(e) {}
+}
+function playSound(type) {
+  switch(type) {
+    case 'move':     tone(400,'sine',0.05,0.07); break;
+    case 'rotate':   tone(500,'sine',0.07,0.08); break;
+    case 'land':     tone(220,'sine',0.12,0.18); break;
+    case 'spawn':    tone(550,'triangle',0.08,0.09); break;
+    case 'pop':      [523,659,784].forEach((f,i) => tone(f,'sine',0.16,0.2,i*0.07)); break;
+    case 'chain':    [523,659,784,988].forEach((f,i) => tone(f,'sine',0.18,0.22,i*0.06)); break;
+    case 'bigchain': [523,659,784,988,1318].forEach((f,i) => tone(f,'triangle',0.2,0.26,i*0.055)); break;
+    case 'gameover': [440,370,311,261].forEach((f,i) => tone(f,'sawtooth',0.28,0.18,i*0.14)); break;
+  }
+}
+
+// ── Draw helpers ──────────────────────────────────────────────────────────────
+function roundRect(x, y, w, h, r) {
+  r = Math.min(r, w/2, h/2);
+  ctx.beginPath();
+  ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+  ctx.lineTo(x+w,y+h-r); ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h); ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r); ctx.quadraticCurveTo(x,y,x+r,y);
+  ctx.closePath();
+}
+
+// Draw a puyo blob at pixel (px, py) with given color, alpha, scale (for pop anim)
+function drawPuyo(px, py, color, alpha=1, scale=1) {
+  const p = PAL[color];
+  const r = CS * 0.42 * scale;
+  const cx = px + CS/2, cy = py + CS/2;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Shadow
+  ctx.fillStyle = p.shadow;
+  ctx.beginPath(); ctx.arc(cx+r*0.12, cy+r*0.15, r, 0, Math.PI*2); ctx.fill();
+
+  // Main body gradient
+  const grd = ctx.createRadialGradient(cx-r*0.25, cy-r*0.25, r*0.05, cx, cy, r);
+  grd.addColorStop(0, p.s); grd.addColorStop(0.55, p.f); grd.addColorStop(1, p.d);
+  ctx.fillStyle = grd;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.fill();
+
+  // Shine
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.beginPath(); ctx.arc(cx - r*0.28, cy - r*0.28, r*0.28, 0, Math.PI*2); ctx.fill();
+
+  // Eyes
+  if (scale > 0.5) {
+    const er = Math.max(1.5, r * 0.14);
+    const ex = r * 0.28, ey = r * 0.12;
+    for (const side of [-1, 1]) {
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(cx+side*ex, cy-ey, er, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#1a1a2e';
+      ctx.beginPath(); ctx.arc(cx+side*ex+er*0.25, cy-ey+er*0.25, er*0.58, 0, Math.PI*2); ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+// Draw a puyo at center (cx, cy) with explicit radius r — used for mini previews
+function drawPuyoAt(cx, cy, r, color, alpha=1) {
+  const p = PAL[color];
+  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.fillStyle = p.shadow;
+  ctx.beginPath(); ctx.arc(cx+r*0.1, cy+r*0.12, r, 0, Math.PI*2); ctx.fill();
+  const grd = ctx.createRadialGradient(cx-r*0.25, cy-r*0.25, r*0.05, cx, cy, r);
+  grd.addColorStop(0, p.s); grd.addColorStop(0.55, p.f); grd.addColorStop(1, p.d);
+  ctx.fillStyle = grd;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.beginPath(); ctx.arc(cx-r*0.28, cy-r*0.28, r*0.28, 0, Math.PI*2); ctx.fill();
+  const er = Math.max(1, r*0.14), ex = r*0.28, ey = r*0.12;
+  for (const s of [-1,1]) {
+    ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(cx+s*ex, cy-ey, er, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle='#1a1a2e'; ctx.beginPath(); ctx.arc(cx+s*ex+er*0.25, cy-ey+er*0.25, er*0.58, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// Draw connection bridge between two adjacent same-color puyos
+function drawConnection(r1, c1, r2, c2, color, alpha=1) {
+  const p = PAL[color];
+  const horiz = (r1 === r2);
+  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.fillStyle = p.f;
+  const margin = CS * 0.28;
+  if (horiz) {
+    const x = BX + Math.min(c1,c2)*CS + CS - margin;
+    const y = BY + r1*CS + margin;
+    ctx.fillRect(x, y, CS*2*(Math.abs(c2-c1)) - (CS - margin)*2 + CS, CS - margin*2);
+  } else {
+    const x = BX + c1*CS + margin;
+    const y = BY + Math.min(r1,r2)*CS + CS - margin;
+    ctx.fillRect(x, y, CS - margin*2, CS*2*(Math.abs(r2-r1)) - (CS - margin)*2 + CS);
+  }
+  ctx.restore();
+}
+
+// ── Rendering ─────────────────────────────────────────────────────────────────
+function drawBg() {
+  const grd = ctx.createLinearGradient(0,0,canvas.width,canvas.height);
+  grd.addColorStop(0,'#ddeeff'); grd.addColorStop(0.5,'#d8eeff'); grd.addColorStop(1,'#ddf0ff');
+  ctx.fillStyle = grd; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+  const blobs = [
+    {x:0.08,y:0.1,r:0.1,c:'rgba(180,220,255,0.28)'},{x:0.9,y:0.15,r:0.08,c:'rgba(200,180,255,0.25)'},
+    {x:0.1,y:0.88,r:0.09,c:'rgba(180,255,220,0.25)'},{x:0.88,y:0.82,r:0.07,c:'rgba(255,230,180,0.22)'},
+  ];
+  for (const b of blobs) {
+    ctx.fillStyle = b.c; ctx.beginPath();
+    ctx.arc(b.x*canvas.width, b.y*canvas.height, b.r*Math.min(canvas.width,canvas.height), 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+function drawBoard() {
+  ctx.fillStyle = 'rgba(220,240,255,0.6)';
+  roundRect(BX, BY, BW, BH, 10); ctx.fill();
+
+  ctx.strokeStyle = 'rgba(150,200,240,0.4)'; ctx.lineWidth = 0.5;
+  for (let r=1;r<ROWS;r++) {
+    ctx.beginPath(); ctx.moveTo(BX,BY+r*CS); ctx.lineTo(BX+BW,BY+r*CS); ctx.stroke();
+  }
+  for (let c=1;c<COLS;c++) {
+    ctx.beginPath(); ctx.moveTo(BX+c*CS,BY); ctx.lineTo(BX+c*CS,BY+BH); ctx.stroke();
+  }
+
+  ctx.strokeStyle = 'rgba(100,160,220,0.85)'; ctx.lineWidth = 2;
+  roundRect(BX, BY, BW, BH, 10); ctx.stroke();
+}
+
+function drawGrid() {
+  const popSet = new Set(toPop.map(p => `${p.r},${p.c}`));
+  const popPhase = Math.floor(stateTimer / 90) % 2 === 0;
+
+  // Connections first (under circles)
+  for (let r=0; r<ROWS; r++) {
+    for (let c=0; c<COLS; c++) {
+      if (!grid[r][c]) continue;
+      const color = grid[r][c];
+      const isPopping = popSet.has(`${r},${c}`);
+      const alpha = (state==='popping' && isPopping) ? (popPhase ? 1 : 0.15) : 1;
+      // right neighbor
+      if (c+1<COLS && grid[r][c+1]===color) drawConnection(r,c,r,c+1,color,alpha);
+      // bottom neighbor
+      if (r+1<ROWS && grid[r+1][c]===color) drawConnection(r,c,r+1,c,color,alpha);
+    }
+  }
+
+  // Puyos
+  for (let r=0; r<ROWS; r++) {
+    for (let c=0; c<COLS; c++) {
+      if (!grid[r][c]) continue;
+      const isPopping = popSet.has(`${r},${c}`);
+      const alpha = (state==='popping' && isPopping) ? (popPhase ? 1 : 0.15) : 1;
+      const scale = (state==='popping' && isPopping && !popPhase) ? 0.75 : 1;
+      drawPuyo(BX+c*CS, BY+r*CS, grid[r][c], alpha, scale);
+    }
+  }
+}
+
+function drawPairOnBoard() {
+  if (state !== 'falling') return;
+  const cells = pairCells(pair);
+
+  // Connection between pair cells (always adjacent)
+  const [a, b] = cells;
+  if (a.color === b.color) drawConnection(a.y, a.x, b.y, b.x, a.color);
+
+  for (const { x, y, color } of cells) {
+    if (y >= 0) drawPuyo(BX+x*CS, BY+y*CS, color);
+  }
+}
+
+function drawPanel() {
+  const sx = SX, sw = SW - 4;
+  const lz = Math.max(8, Math.floor(CS * 0.3));
+  const fz = Math.max(11, Math.floor(CS * 0.48));
+  let cy = BY;
+  const gap = 4;
+  const ch  = Math.min(48, Math.max(36, Math.floor(BH / 5.8)));
+
+  function card(y, h, label, val) {
+    ctx.fillStyle = 'rgba(220,240,255,0.85)';
+    roundRect(sx, y, sw, h, 8); ctx.fill();
+    ctx.strokeStyle = 'rgba(100,160,220,0.5)'; ctx.lineWidth = 1.5;
+    roundRect(sx, y, sw, h, 8); ctx.stroke();
+    ctx.fillStyle = '#1971c2';
+    ctx.font = `500 ${lz}px 'Segoe UI',sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText(label, sx + sw/2, y + lz + 3);
+    ctx.fillStyle = '#1864ab';
+    ctx.font = `700 ${fz}px 'Segoe UI',sans-serif`;
+    ctx.fillText(String(val), sx + sw/2, y + h - 8);
+  }
+
+  card(cy, ch, 'スコア', score.toLocaleString()); cy += ch + gap;
+  card(cy, ch, 'HI 🏆', hiScore.toLocaleString()); cy += ch + gap;
+  card(cy, ch, 'LV', level); cy += ch + gap;
+  card(cy, ch, '消した', poppedTotal); cy += ch + gap + 4;
+
+  // NEXT pair preview — use drawPuyoAt (no ctx.scale)
+  const nh = Math.min(Math.floor(CS * 2.6), BH - (cy - BY) - 4);
+  if (nh < 30) return;
+  ctx.fillStyle = 'rgba(220,240,255,0.85)';
+  roundRect(sx, cy, sw, nh, 8); ctx.fill();
+  ctx.strokeStyle = 'rgba(100,160,220,0.5)'; ctx.lineWidth = 1.5;
+  roundRect(sx, cy, sw, nh, 8); ctx.stroke();
+  ctx.fillStyle = '#1971c2';
+  ctx.font = `500 ${lz}px 'Segoe UI',sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.fillText('NEXT', sx + sw/2, cy + lz + 3);
+
+  const pr = Math.min(sw * 0.3, nh * 0.28, CS * 0.38);
+  const mcx = sx + sw / 2;
+  drawPuyoAt(mcx, cy + nh * 0.38, pr, nextPair.c2); // partner (top)
+  drawPuyoAt(mcx, cy + nh * 0.68, pr, nextPair.c1); // pivot (bottom)
+}
+
+function drawChainMsg() {
+  if (!chainMsg.text || chainMsg.timer <= 0) return;
+  const alpha = Math.min(1, chainMsg.timer / 300);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = '#1864ab';
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  const fz = Math.max(18, CS * 0.9);
+  ctx.font = `800 ${fz}px 'Segoe UI',sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.lineWidth = 4;
+  ctx.strokeText(chainMsg.text, BX + BW/2, BY + BH/2);
+  ctx.fillText(chainMsg.text, BX + BW/2, BY + BH/2);
+  ctx.restore();
+}
+
+function drawParticles() {
+  ctx.textAlign='center';
+  for (const p of particles) {
+    ctx.save(); ctx.globalAlpha=p.life; ctx.fillStyle=p.color;
+    ctx.font=`${Math.floor(p.sz)}px serif`;
+    ctx.fillText(p.ch,p.x,p.y); ctx.restore();
+  }
+}
+
+function drawHint() {
+  ctx.fillStyle='rgba(100,150,200,0.5)';
+  ctx.font=`${Math.max(10,Math.floor(CS*0.3))}px 'Segoe UI',sans-serif`;
+  ctx.textAlign='center';
+  ctx.fillText('← → 移動 ／ タップ 回転 ／ ↓ 高速落下', BX+BW/2, BY+BH+20);
+}
+
+function render() {
+  drawBg();
+
+  ctx.save();
+  roundRect(BX, BY, BW, BH, 10); ctx.clip();
+  drawBoard(); drawGrid(); drawPairOnBoard();
+  ctx.restore();
+
+  ctx.strokeStyle='rgba(100,160,220,0.85)'; ctx.lineWidth=2;
+  roundRect(BX, BY, BW, BH, 10); ctx.stroke();
+
+  drawPanel(); drawChainMsg(); drawParticles(); drawHint();
+
+  if (state === 'falling' || state === 'popping') {
+    // danger line at row 1 (if top rows occupied)
+    if (grid[0].some(c => c)) {
+      ctx.strokeStyle='rgba(255,80,80,0.7)'; ctx.lineWidth=2;
+      ctx.setLineDash([6,4]);
+      ctx.beginPath(); ctx.moveTo(BX, BY+CS); ctx.lineTo(BX+BW, BY+CS); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+}
+
+// ── Game loop ─────────────────────────────────────────────────────────────────
+function loop(ts) {
+  animId = requestAnimationFrame(loop);
+  const dt = Math.min(ts - (lastTime||ts), 100);
+  lastTime = ts;
+
+  if (state !== 'gameover') {
+    stateTimer += dt;
+    if (chainMsg.timer > 0) chainMsg.timer -= dt;
+
+    // Particles
+    for (const p of particles) {
+      p.x+=p.vx; p.y+=p.vy; p.vy+=0.12; p.life-=p.decay;
+    }
+    particles = particles.filter(p => p.life > 0);
+  }
+
+  switch(state) {
+    case 'falling':
+      dropTimer += dt;
+      if (dropTimer >= dropInterval) {
+        dropTimer = 0;
+        if (pairCanMove(pair, 0, 1)) { pair.py++; }
+        else { lockPair(); }
+      }
+      break;
+
+    case 'checking':
+      checkGroups();
+      break;
+
+    case 'popping':
+      if (stateTimer >= POP_DURATION) clearPopped();
+      break;
+
+    case 'spawning':
+      if (stateTimer >= SPAWN_DELAY) spawnNew();
+      break;
+  }
+
+  render();
+}
+
+// ── Touch input ───────────────────────────────────────────────────────────────
+let tStart=null, tCur=null, tMoved=false, lastMoveX=0;
+
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  const t = e.touches[0];
+  tStart={x:t.clientX,y:t.clientY,time:Date.now()};
+  tCur={x:t.clientX,y:t.clientY};
+  tMoved=false; lastMoveX=t.clientX;
+  try { getAC(); } catch(e) {}
+}, {passive:false});
+
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  if (!tStart || state==='gameover') return;
+  const t = e.touches[0];
+  const dx=t.clientX-lastMoveX, totalY=t.clientY-tStart.y, totalX=t.clientX-tStart.x;
+  if (Math.abs(dx)>=CS*0.65 && Math.abs(totalY)<CS*2) {
+    movePair(dx>0?1:-1); lastMoveX=t.clientX; tMoved=true;
+  }
+  if (totalY>CS*1.1 && Math.abs(totalX)<CS*2) {
+    fastDrop(); tStart.y+=CS*0.8; tMoved=true;
+  }
+  tCur={x:t.clientX,y:t.clientY};
+}, {passive:false});
+
+canvas.addEventListener('touchend', e => {
+  e.preventDefault();
+  if (!tStart || state==='gameover') { tStart=null; return; }
+  const dt=Date.now()-tStart.time, dist=Math.hypot(tCur.x-tStart.x,tCur.y-tStart.y);
+  if (!tMoved && dist<CS*1.4 && dt<320) rotatePair();
+  tStart=null; tMoved=false;
+}, {passive:false});
+
+// ── Keyboard ──────────────────────────────────────────────────────────────────
+document.addEventListener('keydown', e => {
+  if (state==='gameover') return;
+  switch(e.key) {
+    case 'ArrowLeft':  e.preventDefault(); movePair(-1); break;
+    case 'ArrowRight': e.preventDefault(); movePair(1);  break;
+    case 'ArrowDown':  e.preventDefault(); fastDrop();   break;
+    case 'ArrowUp':
+    case 'x': case 'X': e.preventDefault(); rotatePair(); break;
+    case 'z': case 'Z': // CCW not implemented, use same for now
+      rotatePair(); break;
+  }
+});
+
+// ── Overlay ───────────────────────────────────────────────────────────────────
+function showOverlay(mode) {
+  const el=document.getElementById('overlay');
+  const h1=el.querySelector('h1'), sub=el.querySelector('.sub');
+  const hiCard=document.getElementById('hi-card'), resCard=document.getElementById('res-card');
+  const btn=document.getElementById('start-btn');
+  const hi=parseInt(localStorage.getItem('pyhs')||'0');
+
+  if (mode==='over') {
+    h1.textContent='ゲームオーバー 😢'; sub.textContent='';
+    hiCard.style.display='block'; resCard.style.display='block';
+    document.getElementById('hi-val').textContent=hi.toLocaleString();
+    document.getElementById('res-val').textContent=score.toLocaleString();
+    btn.textContent='もう一度 🫧';
+  } else {
+    h1.textContent='🫧 ぷよぷよ';
+    sub.innerHTML='← → スワイプ で移動<br>タップ で回転<br>↓ スワイプ で高速落下';
+    hiCard.style.display=hi>0?'block':'none'; resCard.style.display='none';
+    if (hi>0) document.getElementById('hi-val').textContent=hi.toLocaleString();
+    btn.textContent='はじめる ✨';
+  }
+  el.style.display='flex';
+}
+
+document.getElementById('start-btn').addEventListener('click', () => {
+  document.getElementById('overlay').style.display='none';
+  try { getAC(); } catch(e) {}
+  initGame(); lastTime=null;
+  if (animId) cancelAnimationFrame(animId);
+  animId = requestAnimationFrame(loop);
+});
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+resize();
+score=0; poppedTotal=0; level=1; hiScore=parseInt(localStorage.getItem('pyhs')||'0');
+grid=Array.from({length:ROWS},()=>Array(COLS).fill(null)); particles=[]; toPop=[];
+chainMsg={text:'',timer:0}; state='gameover';
+showOverlay('start');
+requestAnimationFrame(t => { lastTime=t; render(); });
+</script>
+</body>
+</html>

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🎮 SHO's ゲームコレクション</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body {
+  min-height: 100%;
+  font-family: 'Segoe UI', 'Hiragino Sans', Arial, sans-serif;
+  background: linear-gradient(135deg, #fce4f3 0%, #e8eeff 50%, #e4f8f0 100%);
+}
+body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 40px 20px 60px;
+  gap: 32px;
+}
+h1 {
+  font-size: clamp(1.6em, 6vw, 2.6em);
+  color: #5540a0;
+  text-align: center;
+  letter-spacing: 2px;
+  text-shadow: 0 2px 12px rgba(100,80,200,0.15);
+}
+h1 .sub {
+  display: block;
+  font-size: 0.45em;
+  color: #8878c0;
+  font-weight: 400;
+  margin-top: 6px;
+  letter-spacing: 1px;
+}
+.cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  justify-content: center;
+  width: 100%;
+  max-width: 780px;
+}
+.card {
+  background: rgba(255,255,255,0.72);
+  border-radius: 24px;
+  box-shadow: 0 6px 28px rgba(100,80,200,0.12), 0 1px 0 rgba(255,255,255,0.8) inset;
+  border: 1.5px solid rgba(200,190,255,0.4);
+  padding: 32px 28px 28px;
+  text-align: center;
+  flex: 1 1 220px;
+  max-width: 280px;
+  text-decoration: none;
+  color: inherit;
+  transition: transform 0.18s, box-shadow 0.18s;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.card:hover {
+  transform: translateY(-6px) scale(1.02);
+  box-shadow: 0 14px 40px rgba(100,80,200,0.2);
+}
+.card:active { transform: scale(0.97); }
+.card .icon { font-size: 3.2em; line-height: 1; }
+.card h2 { font-size: 1.2em; color: #3a2a80; }
+.card .desc {
+  font-size: 0.83em;
+  color: #706090;
+  line-height: 1.6;
+}
+.card .tags {
+  display: flex; flex-wrap: wrap; gap: 5px; justify-content: center;
+  margin-top: 4px;
+}
+.tag {
+  background: rgba(180,160,255,0.18);
+  border: 1px solid rgba(160,140,240,0.35);
+  border-radius: 20px;
+  padding: 2px 10px;
+  font-size: 0.72em;
+  color: #6050a0;
+}
+.card.soccer { border-color: rgba(150,200,150,0.5); }
+.card.soccer .icon { filter: hue-rotate(120deg) saturate(0.8); }
+.card.tetris { border-color: rgba(255,180,200,0.5); }
+.card.puyo   { border-color: rgba(150,200,255,0.5); }
+footer {
+  color: #a090c0;
+  font-size: 0.8em;
+  text-align: center;
+}
+</style>
+</head>
+<body>
+
+<h1>🎮 ゲームコレクション
+  <span class="sub">スマホ・PCどちらでも遊べます</span>
+</h1>
+
+<div class="cards">
+
+  <a class="card soccer" href="soccer_sim.html">
+    <div class="icon">⚽</div>
+    <h2>キックシミュレーター</h2>
+    <p class="desc">3Dペナルティキック。接触点・方向・足のタイプを選んでシュート！マグナス効果・GK・フリーキック壁あり。</p>
+    <div class="tags">
+      <span class="tag">3D物理演算</span>
+      <span class="tag">Physics Lab</span>
+      <span class="tag">ミニオン観客</span>
+    </div>
+  </a>
+
+  <a class="card tetris" href="tetris.html">
+    <div class="icon">🌸</div>
+    <h2>かわいいテトリス</h2>
+    <p class="desc">パステルカラーのテトリス。ゴーストピース・HOLD・NEXT2個プレビュー付き。5ライン毎にスピードアップ！</p>
+    <div class="tags">
+      <span class="tag">スワイプ操作</span>
+      <span class="tag">効果音</span>
+      <span class="tag">ハイスコア</span>
+    </div>
+  </a>
+
+  <a class="card puyo" href="puyo.html">
+    <div class="icon">🫧</div>
+    <h2>かわいいぷよぷよ</h2>
+    <p class="desc">4色ぷよを4個以上つなげて消そう。連鎖でボーナス爆発！目付きのぷよがかわいい。</p>
+    <div class="tags">
+      <span class="tag">スワイプ操作</span>
+      <span class="tag">連鎖</span>
+      <span class="tag">効果音</span>
+    </div>
+  </a>
+
+</div>
+
+<footer>Made with Claude 🤖 · Tap a game to play</footer>
+
+</body>
+</html>
